@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/components/wordcard.tsx","./src/components/youglishwidget.tsx","./src/data/adjectives.ts","./src/data/nounsa.ts","./src/data/nounsb.ts","./src/data/nounsc.ts","./src/data/verbs.ts","./src/data/words.ts","./src/lib/deck.ts","./src/types/word.ts"],"version":"5.9.3"}

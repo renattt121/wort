@@ -1,0 +1,27 @@
+:root {
+  /* Archival Swiss print palette */
+  --paper: #EFECE4;
+  --paper-subtle: #E6E2D8;
+  --ink: #121210;
+  --ink-muted: #5B5850;
+  --rule: #D4CFC3;
+
+  /* Muted mineral pigments exclusively for German noun articles */
+  --article-der: #234B6E;
+  --article-die: #8C2D38;
+  --article-das: #2E5D43;
+
+  /* Typography */
+  --font-ui: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
+  --font-lemma: 'Source Serif 4', Georgia, 'Times New Roman', serif;
+
+  /* Layout */
+  --col-max: 540px;
+  --gutter: 20px;
+}
+
+@media (min-width: 600px) {
+  :root {
+    --gutter: 32px;
+  }
+}
