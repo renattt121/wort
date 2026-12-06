@@ -38,8 +38,8 @@ function buildManifest(base: string): string {
       scope: base,
       display: 'standalone',
       orientation: 'portrait',
-      theme_color: '#EFECE4',
-      background_color: '#EFECE4',
+      theme_color: '#ECEEF2',
+      background_color: '#ECEEF2',
       icons: [
         {
           src: `${base}icon-192.png`,

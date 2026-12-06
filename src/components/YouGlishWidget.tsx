@@ -22,6 +22,7 @@ interface YGWidgetOptions {
     onVideoChange?: (event: { video: string; trackNumber: number }) => void;
     onCaptionConsumed?: () => void;
     onPlayerReady?: () => void;
+    onPlayerStateChange?: (event: { state: number }) => void;
     onError?: (event: { code?: number }) => void;
   };
 }
@@ -47,11 +48,12 @@ declare global {
 
 const YOUGLISH_SCRIPT_SRC = 'https://youglish.com/public/emb/widget.js';
 const WIDGET_NODE_ID = 'wort-youglish-player';
-// Components bitmask from https://youglish.com/api/doc/js-api:
 // Caption (8) + Control Buttons (64) = 72. Search box (1) intentionally excluded.
 const WIDGET_COMPONENTS = 8 + 64;
+const LOAD_MARGIN_PX = 36;
+const FAR_PAUSE_MARGIN_PX = 220;
 
-type WidgetStatus = 'offline' | 'loading' | 'ready' | 'empty' | 'error';
+type WidgetStatus = 'idle' | 'offline' | 'loading' | 'ready' | 'empty' | 'error';
 
 let apiLoadPromise: Promise<YGNamespace> | null = null;
 
@@ -113,22 +115,40 @@ function loadYouGlishApi(): Promise<YGNamespace> {
   return apiLoadPromise;
 }
 
-interface YouGlishWidgetProps {
-  lemma: string;
+function isElementInZone(
+  el: HTMLElement | null,
+  root: HTMLElement | null,
+  marginPx: number,
+): boolean {
+  if (!el) return false;
+  const rect = el.getBoundingClientRect();
+  const rootTop = root ? root.getBoundingClientRect().top : 0;
+  const rootBottom = root ? root.getBoundingClientRect().bottom : window.innerHeight;
+  return rect.top <= rootBottom + marginPx && rect.bottom >= rootTop - marginPx;
 }
 
-export function YouGlishWidget({ lemma }: YouGlishWidgetProps) {
+interface YouGlishWidgetProps {
+  lemma: string;
+  scrollContainer: HTMLElement | null;
+}
+
+export function YouGlishWidget({ lemma, scrollContainer }: YouGlishWidgetProps) {
+  const sectionRef = useRef<HTMLElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const widgetRef = useRef<YGWidgetInstance | null>(null);
   const mountedRef = useRef<boolean>(true);
   const activeLemmaRef = useRef<string>(lemma);
+  const loadedLemmaRef = useRef<string | null>(null);
+  const lastFetchedStatusRef = useRef<'ready' | 'empty' | 'error'>('ready');
+  const suppressAutoplayTimerRef = useRef<number | null>(null);
+  const suppressAutoplayRef = useRef<boolean>(false);
+  const wasInPlayZoneRef = useRef<boolean>(false);
 
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine,
   );
-  const [status, setStatus] = useState<WidgetStatus>(() =>
-    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'loading',
-  );
+  const [inLoadZone, setInLoadZone] = useState<boolean>(false);
+  const [status, setStatus] = useState<WidgetStatus>('idle');
   const [totalResults, setTotalResults] = useState<number | null>(null);
 
   activeLemmaRef.current = lemma;
@@ -137,16 +157,19 @@ export function YouGlishWidget({ lemma }: YouGlishWidgetProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (suppressAutoplayTimerRef.current !== null) {
+        window.clearTimeout(suppressAutoplayTimerRef.current);
+      }
     };
   }, []);
 
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
-      setStatus('loading');
     };
     const handleOffline = () => {
       setIsOnline(false);
+      widgetRef.current?.pause?.();
       setStatus('offline');
     };
     window.addEventListener('online', handleOnline);
@@ -157,9 +180,77 @@ export function YouGlishWidget({ lemma }: YouGlishWidgetProps) {
     };
   }, []);
 
+  // Observe when the pronunciation block enters the load zone (with small reserve)
+  // and pause playback if the user scrolls far away from the block.
   useEffect(() => {
+    const target = sectionRef.current;
+    if (!target) return;
+
+    const loadObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          setInLoadZone(entry.isIntersecting);
+        }
+      },
+      {
+        root: scrollContainer,
+        rootMargin: `0px 0px ${LOAD_MARGIN_PX}px 0px`,
+        threshold: 0,
+      },
+    );
+
+    const farPauseObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (wasInPlayZoneRef.current && !entry.isIntersecting) {
+            widgetRef.current?.pause?.();
+          }
+          wasInPlayZoneRef.current = entry.isIntersecting;
+        }
+      },
+      {
+        root: scrollContainer,
+        rootMargin: `${FAR_PAUSE_MARGIN_PX}px 0px ${FAR_PAUSE_MARGIN_PX}px 0px`,
+        threshold: 0,
+      },
+    );
+
+    loadObserver.observe(target);
+    farPauseObserver.observe(target);
+
+    return () => {
+      loadObserver.disconnect();
+      farPauseObserver.disconnect();
+    };
+  }, [scrollContainer]);
+
+  // Trigger widget initialization/fetch strictly when block is in view.
+  // Also synchronously guard against scrollToTop() race when switching words.
+  useEffect(() => {
+    const currentlyInZone =
+      inLoadZone && isElementInZone(sectionRef.current, scrollContainer, LOAD_MARGIN_PX);
+
+    // If word changed, always stop any previous clip immediately.
+    if (loadedLemmaRef.current && loadedLemmaRef.current !== lemma) {
+      widgetRef.current?.pause?.();
+    }
+
+    if (!currentlyInZone) {
+      if (loadedLemmaRef.current !== lemma) {
+        setTotalResults(null);
+        setStatus('idle');
+      }
+      return;
+    }
+
     if (!isOnline) {
       setStatus('offline');
+      return;
+    }
+
+    // Already fetched this exact lemma; restore its status without refetching
+    if (loadedLemmaRef.current === lemma && widgetRef.current) {
+      setStatus(lastFetchedStatusRef.current);
       return;
     }
 
@@ -167,10 +258,14 @@ export function YouGlishWidget({ lemma }: YouGlishWidgetProps) {
     setStatus('loading');
     setTotalResults(null);
 
-    const initAndFetch = async () => {
+    const startPausedFetch = async () => {
       try {
         const YG = await loadYouGlishApi();
         if (stale || !mountedRef.current) return;
+        if (!isElementInZone(sectionRef.current, scrollContainer, LOAD_MARGIN_PX)) {
+          setStatus('idle');
+          return;
+        }
 
         if (!widgetRef.current) {
           const host = hostRef.current;
@@ -183,52 +278,78 @@ export function YouGlishWidget({ lemma }: YouGlishWidgetProps) {
 
           widgetRef.current = new YG.Widget(WIDGET_NODE_ID, {
             components: WIDGET_COMPONENTS,
-            autoStart: 1,
-            backgroundColor: '#EFECE4',
-            panelsBackgroundColor: '#E6E2D8',
-            textColor: '#5B5850',
-            titleColor: '#5B5850',
-            captionColor: '#121210',
-            keywordColor: '#121210',
-            markerColor: '#DFD9C9',
-            linkColor: '#234B6E',
-            captionSize: 22,
+            autoStart: 0,
+            backgroundColor: '#FFFFFF',
+            panelsBackgroundColor: '#F4F5F8',
+            textColor: '#666A73',
+            titleColor: '#666A73',
+            captionColor: '#16171A',
+            keywordColor: '#7D583A',
+            markerColor: '#F6F1EC',
+            linkColor: '#7D583A',
+            captionSize: 21,
             videoQuality: 'default',
             events: {
               onFetchDone: (event) => {
                 if (!mountedRef.current) return;
                 setTotalResults(event.totalResult);
-                setStatus(event.totalResult === 0 ? 'empty' : 'ready');
+                const resolved = event.totalResult === 0 ? 'empty' : 'ready';
+                lastFetchedStatusRef.current = resolved;
+                setStatus(resolved);
               },
               onPlayerReady: () => {
                 if (!mountedRef.current) return;
-                setStatus((prev) => (prev === 'empty' || prev === 'offline' ? prev : 'ready'));
+                if (lastFetchedStatusRef.current !== 'empty') {
+                  lastFetchedStatusRef.current = 'ready';
+                }
+                setStatus((prev) =>
+                  prev === 'empty' || prev === 'offline' || prev === 'idle' ? prev : 'ready',
+                );
+              },
+              onPlayerStateChange: (event) => {
+                if (suppressAutoplayRef.current && event.state === 1) {
+                  widgetRef.current?.pause?.();
+                }
               },
               onError: () => {
                 if (!mountedRef.current) return;
+                lastFetchedStatusRef.current = 'error';
                 setStatus('error');
               },
             },
           });
+        } else {
+          // Stop any prior playback before switching to the new word
+          widgetRef.current.pause?.();
         }
 
-        // Fetch lemma without article in German
+        // Guard briefly so YouTube buffering/cued transitions after fetch never autoplay
+        suppressAutoplayRef.current = true;
+        if (suppressAutoplayTimerRef.current !== null) {
+          window.clearTimeout(suppressAutoplayTimerRef.current);
+        }
+        suppressAutoplayTimerRef.current = window.setTimeout(() => {
+          suppressAutoplayRef.current = false;
+        }, 1200);
+
+        loadedLemmaRef.current = activeLemmaRef.current;
         widgetRef.current.fetch(activeLemmaRef.current, 'german');
       } catch {
         if (!stale && mountedRef.current) {
+          lastFetchedStatusRef.current = 'error';
           setStatus('error');
         }
       }
     };
 
-    void initAndFetch();
+    void startPausedFetch();
 
     return () => {
       stale = true;
     };
-  }, [lemma, isOnline]);
+  }, [lemma, inLoadZone, isOnline, scrollContainer]);
 
-  // Ensure injected YouGlish iframe carries playsinline and accessible title
+  // Ensure injected YouGlish iframe carries playsinline and current accessible title
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -246,13 +367,18 @@ export function YouGlishWidget({ lemma }: YouGlishWidgetProps) {
     const observer = new MutationObserver(patchIframe);
     observer.observe(host, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [lemma]);
+  }, [lemma, status]);
 
   const youglishUrl = `https://youglish.com/pronounce/${encodeURIComponent(lemma)}/german`;
-  const hideMount = status === 'offline' || status === 'empty' || status === 'error';
+  const showMount = status === 'loading' || status === 'ready';
+  const stageActive = status !== 'idle' && status !== 'offline';
 
   return (
-    <section className="word-section" aria-labelledby="section-pronunciation">
+    <section
+      ref={sectionRef}
+      className="pronunciation-section"
+      aria-labelledby="section-pronunciation"
+    >
       <div className="section-head">
         <h2 id="section-pronunciation" className="section-title">
           Произношение
@@ -267,11 +393,19 @@ export function YouGlishWidget({ lemma }: YouGlishWidgetProps) {
         </a>
       </div>
 
-      <div className="yg-stage">
+      <div className={stageActive ? 'yg-stage yg-stage-active' : 'yg-stage'}>
         <div
           ref={hostRef}
-          className={hideMount ? 'yg-mount yg-mount-hidden' : 'yg-mount'}
+          className={showMount ? 'yg-mount' : 'yg-mount yg-mount-hidden'}
         />
+
+        {status === 'idle' && (
+          <div className="yg-placeholder">
+            <p className="yg-placeholder-text">
+              Прокрутите, чтобы загрузить произношение
+            </p>
+          </div>
+        )}
 
         {status === 'offline' && (
           <div className="yg-fallback" role="status">
@@ -283,7 +417,7 @@ export function YouGlishWidget({ lemma }: YouGlishWidgetProps) {
 
         {status === 'loading' && (
           <p className="yg-status-note" aria-live="polite">
-            Загружаем живой пример для «{lemma}»…
+            Загружаем пример для «{lemma}»…
           </p>
         )}
 
@@ -305,7 +439,7 @@ export function YouGlishWidget({ lemma }: YouGlishWidgetProps) {
 
         {status === 'ready' && totalResults !== null && totalResults > 0 && (
           <p className="yg-hint">
-            Если звук не начался сам, нажмите воспроизведение в плеере.
+            Нажмите воспроизведение в плеере, чтобы послушать живой пример.
           </p>
         )}
       </div>

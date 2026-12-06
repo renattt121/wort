@@ -42,7 +42,12 @@ export function App() {
     () => !detectStandalone() && detectIosSafari(),
   );
 
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
+  const scrollRef = useRef<HTMLElement | null>(null);
+  const handleScrollRef = useCallback((node: HTMLElement | null) => {
+    scrollRef.current = node;
+    setScrollEl(node);
+  }, []);
 
   const currentId = deck.history[deck.historyIndex];
   const currentWord = wordsById.get(currentId) ?? WORDS[0];
@@ -130,10 +135,12 @@ export function App() {
         </div>
       </header>
 
-      <main ref={scrollRef} className="page-scroll">
+      <main ref={handleScrollRef} className="page-scroll">
         <div className="page-column">
-          <WordCard word={currentWord} direction={direction} />
-          <YouGlishWidget lemma={currentWord.lemma} />
+          <div className="word-card">
+            <WordCard word={currentWord} direction={direction} />
+            <YouGlishWidget lemma={currentWord.lemma} scrollContainer={scrollEl} />
+          </div>
           {showSafariHint && (
             <p className="safari-hint">
               На iPhone: нажмите «Поделиться» внизу Safari, затем «На экран „Домой“».
@@ -142,8 +149,8 @@ export function App() {
         </div>
       </main>
 
-      <nav className="action-bar" aria-label="Навигация по словам">
-        <div className="action-bar-inner">
+      <nav className="action-dock" aria-label="Навигация по словам">
+        <div className="action-dock-inner">
           <button
             type="button"
             className="btn-back"
